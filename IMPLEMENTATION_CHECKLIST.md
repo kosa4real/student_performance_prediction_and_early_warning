@@ -89,75 +89,84 @@
 
 **Objective**: Download OULAD, verify integrity, implement robust CSV parser and import script
 
+**Phase 1B.1 status (2026-12-11)**: OULAD source files verified byte-for-byte against the official UCI archive and profiled against the Django schema. See `docs/oulad_data_exploration.md` and `datasets/processed/oulad_profile.json`. Row-level import into PostgreSQL has intentionally not started.
+
+**Phase 1B.2a status (2026-12-12)**: Core six-file import implemented, executed, and verified in PostgreSQL. Imported 7 modules, 22 offerings, 28,785 students, 32,593 enrollments, 206 assessments, 173,912 submissions, and 6,364 VLE materials with 0 VLE interactions. See `docs/oulad_import.md` and `PHASE_1B2A_COMPLETION_REPORT.md`.
+
+**Phase 1B.2b status (2026-12-12)**: `studentVle.csv` import implemented, executed, and verified in PostgreSQL. Streamed 10,655,280 raw rows with client-side `COPY`, aggregated them to 8,459,320 enrollment/material/day `VLEInteraction` rows, and preserved 39,605,099 total clicks. Dry run, real import, post-import checks and an idempotent second import all passed; 61 PostgreSQL tests pass (24 new VLE tests). See `docs/oulad_import.md` Section 8 and `PHASE_1B2B_COMPLETION_REPORT.md`.
+
 **Sub-tasks**:
-- [ ] Download OULAD from UCI Machine Learning Repository (https://archive.ics.uci.edu/ml/datasets/open+university+learning+analytics+dataset)
-- [ ] Verify dataset integrity:
-  - [ ] Check file sizes and row counts match documentation
-  - [ ] Sample files and spot-check data format
-- [ ] Create OULAD schema mapping:
-  - [ ] studentInfo.csv → Student, Enrollment (fields: code_module, code_presentation, id_student, gender, region, highest_education, imd_band, age_band, num_of_prev_attempts, studied_credits, registration, final_result)
-  - [ ] courses.csv → Course, Presentation, Module (fields: code_module, code_presentation, length, start_date)
-  - [ ] assessments.csv → Assessment (fields: code_module, code_presentation, id_assessment, assessment_type, date, weight)
-  - [ ] studentAssessment.csv → Submission (fields: id_student, id_assessment, submission_date, is_banked, score)
-  - [ ] studentVLE.csv → VLEInteraction (fields: id_student, id_site, date, sum_click)
-  - [ ] studentRegistration.csv → Enrollment.unregistration_date (fields: id_student, code_presentation, date_unregistration)
-  - [ ] vle.csv → VLEMaterial (fields: id_site, code_module, code_presentation, activity_type, week_from, week_to)
-- [ ] Implement OULAD import script (`management/commands/import_oulad.py`):
-  - [ ] Parse courses.csv → create Modules, Presentations, Courses
-  - [ ] Parse studentInfo.csv → create Students, Enrollments
-  - [ ] Parse assessments.csv → create Assessments
-  - [ ] Parse studentAssessment.csv → create Submissions
-  - [ ] Parse vle.csv → create VLEMaterials
-  - [ ] Parse studentVLE.csv → create VLEInteractions
-  - [ ] Parse studentRegistration.csv → update Enrollment.unregistration_date
-- [ ] Implement data validation layer:
-  - [ ] Foreign key constraints (all references exist)
-  - [ ] Date range validation (0-280 days within course)
-  - [ ] Score range validation (0-100; NULL allowed for no submission)
-  - [ ] Duplicate prevention (same student-course-assessment, etc.)
-  - [ ] Referential integrity (all OULAD codes map to existing records)
-- [ ] Implement error reporting:
-  - [ ] Log invalid records with line numbers and reasons
-  - [ ] Skip invalid records (or fail-fast, TBD)
-  - [ ] Generate import summary: total imported, skipped, errors
-- [ ] Test import with OULAD data:
-  - [ ] Import completes without crashing
-  - [ ] All tables populated with expected row counts
-  - [ ] Spot-check random records for correctness
-  - [ ] Verify no data corruption during import
+- [x] Download OULAD from UCI Machine Learning Repository (https://archive.ics.uci.edu/ml/datasets/open+university+learning+analytics+dataset) *(Phase 1B.1: files verified byte-for-byte against the official UCI archive)*
+- [x] Verify dataset integrity:
+  - [x] Check file sizes and row counts match documentation *(Phase 1B.1)*
+  - [x] Sample files and spot-check data format *(Phase 1B.1)*
+- [x] Create OULAD schema mapping: *(Phase 1B.1: verified against actual columns; see `docs/oulad_data_exploration.md`)*
+  - [x] studentInfo.csv → Student, Enrollment (fields: code_module, code_presentation, id_student, gender, region, highest_education, imd_band, age_band, num_of_prev_attempts, studied_credits, registration, final_result)
+  - [x] courses.csv → Course, Presentation, Module (fields: code_module, code_presentation, length, start_date)
+  - [x] assessments.csv → Assessment (fields: code_module, code_presentation, id_assessment, assessment_type, date, weight)
+  - [x] studentAssessment.csv → Submission (fields: id_student, id_assessment, submission_date, is_banked, score)
+  - [x] studentVLE.csv → VLEInteraction (fields: id_student, id_site, date, sum_click)
+  - [x] studentRegistration.csv → Enrollment.unregistration_date (fields: id_student, code_presentation, date_unregistration)
+  - [x] vle.csv → VLEMaterial (fields: id_site, code_module, code_presentation, activity_type, week_from, week_to)
+- [x] Implement OULAD import script (`management/commands/import_oulad.py`): *(Phase 1B.2a: implemented with `--data-dir`, `--profile`, and `--dry-run`; reusable service in `academics/services/oulad_import.py`)*
+  - [x] Parse courses.csv → create Modules, Presentations, Courses
+  - [x] Parse studentInfo.csv → create Students, Enrollments
+  - [x] Parse assessments.csv → create Assessments
+  - [x] Parse studentAssessment.csv → create Submissions
+  - [x] Parse vle.csv → create VLEMaterials
+  - [x] Parse studentVLE.csv → create VLEInteractions *(Phase 1B.2b: aggregated by enrollment/resource/day and summed `sum_click`; 8,459,320 rows imported)*
+  - [x] Parse studentRegistration.csv → update Enrollment.unregistration_date
+- [x] Implement data validation layer: *(Phase 1B.2a)*
+  - [x] Foreign key constraints (all references exist)
+  - [x] Date range validation (relative-day integers accepted, including negative values; registration/unregistration order checked)
+  - [x] Score range validation (0-100; NULL allowed for no submission)
+  - [x] Duplicate prevention (same student-course-assessment, etc.)
+  - [x] Referential integrity (all OULAD codes map to existing records)
+- [x] Implement error reporting: *(Phase 1B.2a: fail-fast with file/row-specific errors)*
+  - [x] Log invalid records with line numbers and reasons
+  - [x] Skip invalid records (or fail-fast, TBD) *(approved fail-fast; nothing is silently discarded)*
+  - [x] Generate import summary: total imported, skipped, errors *(expected vs actual counts, source rows, existing state, elapsed time)*
+- [x] Test import with OULAD data: *(Phase 1B.2a core files; Phase 1B.2b VLE interactions)*
+  - [x] Import completes without crashing
+  - [x] All tables populated with expected row counts (core six files plus aggregated VLE interactions)
+  - [x] Spot-check random records for correctness
+  - [x] Verify no data corruption during import (checksums, duplicate keys, orphan/cross-course checks)
 
 **Completion Criteria**:
-- ✅ OULAD CSV files successfully parsed and loaded into PostgreSQL
-- ✅ All 13 tables populated with correct data
-- ✅ Total row counts: students ~32k, enrollments ~32k, vle_interactions ~10M+ (approximate)
-- ✅ Import script is idempotent (can be run multiple times without duplicates)
-- ✅ Import script provides detailed error reporting
-- ✅ Documentation: data import guide (how to run, what to expect)
+- [x] The six approved core CSV files are parsed and loaded into PostgreSQL (Phase 1B.2a)
+- [x] All 13 tables populated (Phase 1B.2b: `studentVle.csv` loaded as `VLEInteraction`)
+- [x] Core row counts verified: 7 modules, 22 offerings, 28,785 students, 32,593 enrollments, 206 assessments, 173,912 submissions, 6,364 VLE materials
+- [x] `vle_interactions` 8,459,320 aggregated rows verified (from 10,655,280 raw rows; 39,605,099 clicks preserved)
+- [x] Import script is idempotent (verified with a second identical run that wrote zero rows)
+- [x] Import script provides detailed error reporting
+- [x] Documentation: data import guide (`docs/oulad_import.md`), core completion report (`PHASE_1B2A_COMPLETION_REPORT.md`) and VLE completion report (`PHASE_1B2B_COMPLETION_REPORT.md`)
 
-**Deliverable**: OULAD data fully loaded in PostgreSQL; import script documented and tested
+**Deliverable (Phase 1B.2a/1B.2b)**: All OULAD source files are loaded in PostgreSQL: the six core files plus 8,459,320 aggregated VLE interaction rows. Import scripts are documented and tested; feature computation and cohort filtering remain for the next phase.
 
 ---
 
 ### 1c: Day-28 Feature Computation (Week 2-2.5)
 
-**Objective**: Compute all 10 ML features from OULAD for day-28 prediction window
+**Objective**: Compute the approved candidate features from OULAD for the day-28 prediction window (the primary baseline uses 7)
+
+**Phase 1B.1 cutoff correction (2026-12-11)**: Use the half-open observation window `0 <= relative_day < 28`, with week 1 = days 0–6, week 2 = days 7–13, week 3 = days 14–20, and week 4 = days 21–27. The prediction checkpoint is the start of day 28. This supersedes older inclusive `BETWEEN 0 AND 28` wording below.
 
 **Sub-tasks**:
 - [ ] Implement feature computation functions (SQL or Django ORM):
-  - [ ] total_clicks: `SUM(vle_interactions.sum_click)` for each enrollment where interaction_date_days BETWEEN 0 AND 28
-  - [ ] active_days: `COUNT(DISTINCT interaction_date_days)` for each enrollment where interaction_date_days BETWEEN 0 AND 28
-  - [ ] n_sites: `COUNT(DISTINCT material_id)` from vle_interactions
-  - [ ] n_activity_types: `COUNT(DISTINCT vle_materials.activity_type)` from vle_interactions
-  - [ ] trend: clicks week 3-4 (days 14-28) MINUS clicks week 1-2 (days 0-14); positive = improving engagement
+  - [ ] total_clicks: `SUM(vle_interactions.sum_click)` for each enrollment where `0 <= interaction_date_days < 28`
+  - [ ] active_days: `COUNT(DISTINCT interaction_date_days)` for each enrollment where `0 <= interaction_date_days < 28`
+  - [ ] n_sites: `COUNT(DISTINCT material_id)` from vle_interactions where `0 <= interaction_date_days < 28`
+  - [ ] n_activity_types: `COUNT(DISTINCT vle_materials.activity_type)` from vle_interactions where `0 <= interaction_date_days < 28`
+  - [ ] trend: clicks week 3-4 (days 14–27) MINUS clicks week 1-2 (days 0–13); positive = improving engagement
   - [ ] no_vle_activity: Binary (1 if total_clicks = 0, else 0)
-  - [ ] n_early_submissions: `COUNT(submissions)` where submission_date_days BETWEEN 0 AND 28
-  - [ ] early_mean_score: `AVG(submission.score)` for early submissions; NULL if no submissions
+  - [ ] n_early_submissions: `COUNT(submissions)` where `0 <= submission_date_days < 28` and `is_banked = 0`
+  - [ ] early_mean_score: `AVG(submission.score)` for early submissions; NULL if no submissions *(exploratory only; OULAD has no score-release timestamp, so exclude from the primary baseline)*
   - [ ] clicked_weekly (clicks_w1, clicks_w2, clicks_w3, clicks_w4): Weekly aggregates
   - [ ] studied_credits: (optional, low priority) copy from enrollment.studied_credits
 
 - [ ] Create Django management command (`compute_features.py`):
   - [ ] Query all enrollments with is_in_analytic_sample=False initially
-  - [ ] For each enrollment, compute all 10 features
+  - [ ] For each enrollment, compute all candidate features (7 primary-baseline features plus derived/exploratory fields)
   - [ ] Store in ComputedFeatures table with model_version='v1' and timestamp
 - [ ] Implement missing value handling:
   - [ ] early_mean_score: If NULL (no submissions), impute with dataset median + set imputed_score_flag=1
@@ -172,7 +181,7 @@
   - [ ] Verify total computation time (target: < 10 minutes for 32k enrollments)
 
 **Completion Criteria**:
-- ✅ All 10 features computed for all 32k+ enrollments
+- ✅ All candidate features computed for all 32k+ enrollments (7 primary-baseline features plus derived/exploratory fields)
 - ✅ ComputedFeatures table populated with one row per enrollment
 - ✅ Features match expected distributions (documented in PROJECT_PLAN Section 8.3)
 - ✅ No NaN or unexpected values
@@ -239,7 +248,7 @@
     - [ ] How to verify import success
     - [ ] Common issues and troubleshooting
   - [ ] Feature engineering guide (feature_engineering.md):
-    - [ ] Feature definitions (each of the 10 features)
+    - [ ] Feature definitions (7 primary-baseline features plus derived/exploratory fields)
     - [ ] SQL queries or ORM code
     - [ ] How to run feature computation
     - [ ] Expected distributions and ranges
@@ -273,7 +282,7 @@
 
 - [ ] Generate Phase 1 summary report:
   - [ ] Data loaded: X students, Y enrollments, Z total VLE interactions
-  - [ ] Features computed: 10 features materialized for all enrollments
+  - [ ] Features computed: candidate feature set materialized for all enrollments (7 primary-baseline features)
   - [ ] Analytic sample: N enrollments, M at-risk (X%)
   - [ ] Quality checks: All passed ✓
   - [ ] Documentation: Complete ✓
@@ -295,7 +304,7 @@
 - Working Django project with PostgreSQL
 - 13 database tables with correct structure and indexes
 - OULAD data imported (32k+ students)
-- Day-28 features computed (10 features per student)
+- Day-28 features computed (candidate feature set per student; 7 primary-baseline features)
 - Analytic sample filtered and marked (27k+ enrollments, ~44% at-risk)
 - Comprehensive documentation (5 guides)
 - Unit and integration tests (>80% coverage)
@@ -436,7 +445,7 @@ y_test_pred = pipeline.predict_proba(X_test)[:, 1]
 ```
 
 Tasks:
-- [ ] Prepare feature matrix X (10 features) and target y (at-risk binary)
+- [ ] Prepare feature matrix X (7 primary-baseline features; exclude early_mean_score and studied_credits) and target y (at-risk binary)
 - [ ] Split data: GroupShuffleSplit(groups=student_id)
 - [ ] Create sklearn Pipeline with imputation, scaling, LogisticRegression
 - [ ] Fit pipeline ONLY on X_train, y_train

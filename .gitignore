@@ -46,6 +46,7 @@ db.sqlite3
 
 # Datasets (preserve structure)
 datasets/raw/*
+datasets/raw/oulad/
 datasets/processed/*
 !datasets/raw/.gitkeep
 !datasets/processed/.gitkeep

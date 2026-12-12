@@ -4,7 +4,7 @@
 
 This document describes the **academic database schema implemented in Django** for the OULAD-based student performance prediction project (Phase 1A.2). It covers the models in `academics` and their relationship to the existing `accounts.CustomUser`.
 
-**Not included (future phases):** dataset import pipeline, feature engineering tables, prediction/alert models, dashboards, and REST API endpoints.
+**Not included (future phases):** feature engineering tables, prediction/alert models, dashboards, and REST API endpoints. Phase 1B.2a now provides a core OULAD data-import command for six source files.
 
 ## Source basis (OULAD)
 
@@ -13,7 +13,7 @@ The schema is designed to support the official Open University Learning Analytic
 - Kuzilek, J., Hlosta, M., Zdrahal, Z. (2017). *Open University Learning Analytics dataset*. Scientific Data. https://doi.org/10.1038/sdata.2017.171
 - UCI Machine Learning Repository: Open University Learning Analytics dataset. https://archive.ics.uci.edu/dataset/349/open+university+learning+analytics+dataset
 
-**Important:** OULAD CSV files were **not downloaded or imported** in this phase. The mapping below is based on the published schema/documentation, not on inspection of local CSV files.
+**Important:** This schema was originally designed from the published documentation. Phase 1B.2a imported the six core files (`courses`, `studentInfo`, `studentRegistration`, `assessments`, `studentAssessment`, `vle`) after validating them against the actual CSVs. Phase 1B.2b imported `studentVle.csv` as 8,459,320 aggregated `VLEInteraction` rows. See `docs/oulad_import.md`.
 
 ## Entity relationship diagram
 
@@ -221,7 +221,7 @@ All models use Django's default auto-incrementing primary key (`id`, bigint). Fo
 | `sum_click` | PositiveIntegerField | no | >= 0. |
 
 **Constraints:**
-- `UniqueConstraint(enrollment, material, interaction_date_days)` = `uniq_vle_interaction_enroll_material_day`. This matches the documented OULAD `studentVle` grain (student + site + date with `sum_click`).
+- `UniqueConstraint(enrollment, material, interaction_date_days)` = `uniq_vle_interaction_enroll_material_day`. This is the documented OULAD `studentVle` grain (student + site + date with `sum_click`). **Phase 1B.1 finding:** the raw CSV is not unique at this grain (2,195,960 duplicate rows, including 787,170 exact duplicates). **Phase 1B.2b resolution:** the importer aggregates the raw rows by this key and sums `sum_click`, including exact duplicate rows, producing 8,459,320 interaction rows. No source-row identifier was added and the constraint was not changed. See `docs/oulad_import.md` Section 8.
 - `CheckConstraint(sum_click >= 0)` = `chk_vle_interaction_sum_click_non_negative`.
 
 **Cross-table rule:** `clean()` enforces that `enrollment.course_offering_id == material.course_offering_id`.
@@ -236,7 +236,7 @@ Only non-redundant indexes are added (Django/PostgreSQL already index PKs and FK
 | `idx_vle_enroll_day` (`enrollment`, `interaction_date_days`) | VLEInteraction | Time-window feature aggregation per enrollment (day-28 window). |
 | `idx_vle_material_day` (`material`, `interaction_date_days`) | VLEInteraction | Material-level/activity aggregation over time windows. |
 
-For the expected ~10M-row `studentVle` scale, bulk imports should use batched `COPY`/`bulk_create` and avoid per-row ORM validation; uniqueness can be enforced by the DB constraint during load.
+For the 8.46-million-row `VLEInteraction` table, Phase 1B.2b streams the raw CSV into a session-local staging table with client-side `COPY FROM STDIN`, validates and aggregates with set-based SQL, and inserts with one `INSERT ... SELECT`. It does not create Django model objects per row. The unique constraint is the final duplicate-key gate, and a single transaction plus a table lock protects the import. See `docs/oulad_import.md` Section 8.
 
 ## OULAD CSV-to-model mapping
 
@@ -248,21 +248,23 @@ For the expected ~10M-row `studentVle` scale, bulk imports should use batched `C
 | `assessments.csv` | `code_module`, `code_presentation`, `id_assessment`, `assessment_type`, `date`, `weight` | `Assessment` | `external_assessment_id=id_assessment`; `due_date_days=date`; `weight` as provided. |
 | `studentAssessment.csv` | `id_assessment`, `id_student`, `date_submitted`, `is_banked`, `score` | `Submission` (+ lookup to `Enrollment`/`Assessment`) | Requires resolving student+module-presentation to an `Enrollment` and `id_assessment` to an `Assessment` in the same offering. |
 | `vle.csv` | `id_site`, `code_module`, `code_presentation`, `activity_type`, `week_from`, `week_to` | `VLEMaterial` | `external_site_id=id_site`; activity type/week range preserved. |
-| `studentVle.csv` | `code_module`, `code_presentation`, `id_student`, `id_site`, `date`, `sum_click` | `VLEInteraction` (+ lookups) | Resolve to `Enrollment` and `VLEMaterial` within same offering; store day/click sum. |
+| `studentVle.csv` | `code_module`, `code_presentation`, `id_student`, `id_site`, `date`, `sum_click` | `VLEInteraction` (+ lookups) | Imported in Phase 1B.2b. Resolved to `Enrollment` and `VLEMaterial` in the same offering, aggregated by enrollment/material/day, and `sum_click` summed. |
 
 ## Cross-table validation & bulk-import strategy
 
 Database constraints enforce identity/uniqueness/range rules. Cross-table rules (submission/interaction must belong to the same course offering) are enforced in model `clean()` for interactive/admin/service-layer creates.
 
-For future **bulk OULAD imports** (not implemented now):
-- Validate referential consistency using set-based SQL joins/staging tables before insert (enrollment offering == assessment/material offering).
-- Import in dependency order: Module/CourseOffering -> Student/Enrollment -> Assessment/VLEMaterial -> Submission/VLEInteraction.
-- Use batched transactions and `COPY`/`bulk_create` (with `ignore_conflicts` only where safe) for VLE interactions.
-- Rely on DB unique/check constraints as the final integrity gate; log rejected rows.
-- Re-verify the `studentAssessment` and `studentVle` row grain against the actual CSVs before loading full data (no assumptions beyond documented schema).
+The implemented OULAD importers use these rules:
+
+- The core importer validates referential consistency before inserting the six core files.
+- The VLE importer stages `studentVle.csv` in PostgreSQL with client-side `COPY`, validates every module/presentation, enrollment and material reference with set-based SQL, and explicitly checks `enrollment.course_offering_id == material.course_offering_id` because raw SQL bypasses `Model.clean()`.
+- Import order is Module/CourseOffering -> Student/Enrollment -> Assessment/VLEMaterial -> Submission/VLEInteraction.
+- The VLE insert uses one transaction, an advisory transaction lock and a `SHARE ROW EXCLUSIVE` table lock. Existing keys/values are compared before writing; partial or conflicting state aborts without writing.
+- DB unique/check constraints remain the final integrity gate. The VLE import does not use `ON CONFLICT DO NOTHING`, truncation or deletion.
+- Raw row counts, duplicate statistics and total clicks are verified against the exploration profile and re-verified after aggregation and insertion.
 
 ## Migration / data-safety notes
 
 - Initial academics migration: `academics/migrations/0001_initial.py` (created and applied in this phase).
 - No destructive migrations were run; the existing development database was preserved.
-- SQLite was used only for an isolated automated test run because the configured PostgreSQL dev user does not have `CREATEDB` permission for Django's default test-database creation. This does not modify the PostgreSQL dev database.
+- Automated tests run against a dedicated, isolated PostgreSQL cluster/role (see `scripts/setup_test_postgres.sh` and `student_prediction/test_settings.py`); they never touch the development database. SQLite is no longer used for the import tests.

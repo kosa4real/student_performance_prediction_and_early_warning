@@ -214,7 +214,21 @@ The OULAD consists of 7 linked CSV tables covering 2013-2014 presentations:
 | **studentVLE.csv** | 10,655,280 | Daily VLE click logs (virtual learning environment interactions) |
 | **vle.csv** | 6,364 | VLE material definitions (pages, PDFs, quizzes, forums) |
 
-**Total coverage**: 32,593 enrollments, 10+ million VLE interactions, 173k+ assessments, fully anonymized, CC-BY 4.0 license
+**Total coverage**: 32,593 enrollments, 8.46 million aggregated VLE interactions (from 10.66 million raw rows), 173k+ assessments, fully anonymized, CC-BY 4.0 license
+
+**Phase 1B.2a verified import status (2026-12-12):** The six core files
+(`courses`, `studentInfo`, `studentRegistration`, `assessments`,
+`studentAssessment`, `vle`) are imported into PostgreSQL with verified counts of
+7 modules, 22 offerings, 28,785 students, 32,593 enrollments, 206 assessments,
+173,912 submissions, and 6,364 VLE materials. See `docs/oulad_import.md` and
+`PHASE_1B2A_COMPLETION_REPORT.md`.
+
+**Phase 1B.2b verified import status (2026-12-12):** `studentVle.csv` is imported
+as 8,459,320 aggregated `VLEInteraction` rows (10,655,280 raw rows grouped by
+enrollment/material/day, with exact duplicates summed). All 39,605,099 clicks
+were preserved, the first-four-week window (`0 <= day < 28`) contains 7,781,403
+clicks, and a second import wrote zero rows. See `docs/oulad_import.md` Section 8
+and `PHASE_1B2B_COMPLETION_REPORT.md`.
 
 ### 5B.2 Outcome Variable: final_result (PREDICTION TARGET)
 
@@ -224,8 +238,8 @@ The `final_result` field in studentInfo.csv contains four outcomes recorded at c
 |---------|---|---|-----------|
 | Pass | 12,361 | 37.9% | Final cumulative score 60-79% |
 | Distinction | 3,024 | 9.3% | Final cumulative score ≥ 80% |
-| Fail | 7,044 | 21.6% | Final cumulative score < 60% |
-| Withdrawn | 10,164 | 31.2% | Student withdrew (any time during course) |
+| Fail | 7,052 | 21.6% | Final cumulative score < 60% |
+| Withdrawn | 10,156 | 31.2% | Student withdrew (any time during course) |
 | **TOTAL** | **32,593** | **100%** | All enrollments in OULAD |
 
 **Important clarification on "Withdrawn"**:
@@ -235,9 +249,13 @@ The `final_result` field in studentInfo.csv contains four outcomes recorded at c
 - Students with no `date_unregistration` value completed the course
 
 **Day-28 Exclusion Logic**:
+- Observation window: `0 <= relative_day < 28` (days 0–27 inclusive); the checkpoint is the start of day 28.
 - Find: Enrollments where `date_unregistration IS NOT NULL AND date_unregistration < 28`
 - Exclude: These students (their outcome is already determined; not a prediction)
-- Result: Analytic sample size TBD after applying exclusion rule (verify with actual CSV)
+- Also exclude from the primary analytic cohort: missing registration dates, late registrations (`date_registration >= 28`), withdrawn records with unknown withdrawal dates, and inconsistent withdrawal records (non-withdrawn records with an unregistration date).
+- Preserve all original records in the database. Cohort membership is a future flag (`is_in_analytic_sample`), not an import-time deletion.
+- Cohort A (plan-aligned, only early withdrawals removed): **27,553 enrollments**, 44.16% at-risk.
+- Cohort B (adds confirmed registration before day 28): **27,528 enrollments**, 44.14% at-risk; this is the primary analytic-cohort starting point, with the ambiguous withdrawal records reviewed before final sample selection.
 
 ### Binary Classification Target
 
@@ -246,11 +264,12 @@ at_risk = 1 if final_result in ["Fail", "Withdrawn"] else 0
 at_risk = 0 if final_result in ["Pass", "Distinction"]
 ```
 
-**Before day-28 exclusion**: 32,593 enrollments, 10,164 + 7,044 = 17,208 at-risk (52.8%)
+**Before day-28 exclusion**: 32,593 enrollments, 10,156 + 7,052 = 17,208 at-risk (52.80%)
 
-**After day-28 exclusion**: Analytic sample size TBD (must verify with actual OULAD CSV)
-- Expected: Roughly 5,000-5,500 students removed (withdrew before day 28)
-- Expected remaining: 27,000-28,000 enrollments
+**After day-28 exclusion**:
+- Cohort A: 27,553 enrollments (44.16% at-risk).
+- Cohort B (primary starting point): 27,528 enrollments (44.14% at-risk).
+- The final primary analytic cohort additionally excludes missing registration dates, late registrations, withdrawn records with unknown withdrawal dates, and inconsistent withdrawal records; its exact size is a future verified step.
 
 **Justification**:
 - Withdrawal and Fail are both adverse outcomes requiring intervention
@@ -260,33 +279,34 @@ at_risk = 0 if final_result in ["Pass", "Distinction"]
 
 ### 5B.3 DEFINITIVE UNIFIED FEATURE LIST (Authoritative for all sections and implementation)
 
-**All 10 features used in the ML model** (Day 28 prediction; source verified in OULAD):
+**Candidate feature list (Day 28 prediction; source verified in OULAD). The primary baseline excludes `early_mean_score` and `studied_credits`.**
 
 | # | Feature Name | OULAD Source Table(s) | Exact Calculation | Day-28 Availability | Type | Use in Model | Notes |
 |---|---|---|---|---|---|---|---|
-| 1 | `total_clicks` | studentVLE | SUM(studentVLE.sum_click) WHERE studentVLE.date BETWEEN 0 AND 28 AND enrollment matches | Complete by day 28 | Numeric | Yes | Cumulative engagement volume; measured in clicks per student-course |
-| 2 | `active_days` | studentVLE | COUNT(DISTINCT studentVLE.date) WHERE studentVLE.date BETWEEN 0 AND 28 AND enrollment matches | Complete by day 28 | Numeric (0-28) | Yes | Days with any VLE activity; regularity more predictive than raw clicks |
-| 3 | `n_sites` | studentVLE + vle | COUNT(DISTINCT vle_materials.material_id) for interactions in days 0-28 | Complete by day 28 | Numeric | Yes | Breadth of VLE resource access; proxy for engagement diversity |
-| 4 | `n_activity_types` | vle | COUNT(DISTINCT vle_materials.activity_type) for materials accessed in days 0-28 | Complete by day 28 | Numeric | Yes | Types of activities (Page/Quiz/Forum/etc); 0 if no VLE activity |
-| 5 | `clicks_w1` | studentVLE | SUM(studentVLE.sum_click) WHERE studentVLE.date BETWEEN 0 AND 7 | Complete by day 7 | Numeric | Derived | Week 1 clicks (day 0-7); used to compute trend |
-| 6 | `clicks_w2` | studentVLE | SUM(studentVLE.sum_click) WHERE studentVLE.date BETWEEN 8 AND 14 | Complete by day 14 | Numeric | Derived | Week 2 clicks (day 8-14); used to compute trend |
-| 7 | `clicks_w3` | studentVLE | SUM(studentVLE.sum_click) WHERE studentVLE.date BETWEEN 15 AND 21 | Complete by day 21 | Numeric | Derived | Week 3 clicks (day 15-21); used to compute trend |
-| 8 | `clicks_w4` | studentVLE | SUM(studentVLE.sum_click) WHERE studentVLE.date BETWEEN 22 AND 28 | Complete by day 28 | Numeric | Derived | Week 4 clicks (day 22-28); used to compute trend |
+| 1 | `total_clicks` | studentVLE | SUM(studentVLE.sum_click) WHERE 0 <= studentVLE.date < 28 AND enrollment matches | Complete by day 28 | Numeric | Yes | Cumulative engagement volume; measured in clicks per student-course |
+| 2 | `active_days` | studentVLE | COUNT(DISTINCT studentVLE.date) WHERE 0 <= studentVLE.date < 28 AND enrollment matches | Complete by day 28 | Numeric (0-28) | Yes | Days with any VLE activity; regularity more predictive than raw clicks |
+| 3 | `n_sites` | studentVLE + vle | COUNT(DISTINCT vle_materials.material_id) for interactions in days 0-27 | Complete by day 28 | Numeric | Yes | Breadth of VLE resource access; proxy for engagement diversity |
+| 4 | `n_activity_types` | vle | COUNT(DISTINCT vle_materials.activity_type) for materials accessed in days 0-27 | Complete by day 28 | Numeric | Yes | Types of activities (Page/Quiz/Forum/etc); 0 if no VLE activity |
+| 5 | `clicks_w1` | studentVLE | SUM(studentVLE.sum_click) WHERE 0 <= studentVLE.date < 7 | Complete by day 7 | Numeric | Derived | Week 1 clicks (day 0-6); used to compute trend |
+| 6 | `clicks_w2` | studentVLE | SUM(studentVLE.sum_click) WHERE 7 <= studentVLE.date < 14 | Complete by day 14 | Numeric | Derived | Week 2 clicks (day 7-13); used to compute trend |
+| 7 | `clicks_w3` | studentVLE | SUM(studentVLE.sum_click) WHERE 14 <= studentVLE.date < 21 | Complete by day 21 | Numeric | Derived | Week 3 clicks (day 14-20); used to compute trend |
+| 8 | `clicks_w4` | studentVLE | SUM(studentVLE.sum_click) WHERE 21 <= studentVLE.date < 28 | Complete by day 28 | Numeric | Derived | Week 4 clicks (day 21-27); used to compute trend |
 | **T1** | `trend` | studentVLE (computed) | (clicks_w3 + clicks_w4) - (clicks_w1 + clicks_w2) | Complete by day 28 | Numeric (can be negative) | Yes | Engagement direction: improving (positive) vs. declining (negative) |
 | 9 | `no_vle_activity` | studentVLE | IF(total_clicks = 0, 1, 0) | Complete by day 28 | Binary (0 or 1) | Yes | Strong disengagement signal; 1 if zero VLE interactions by day 28 |
-| 10 | `n_early_submissions` | studentAssessment | COUNT(DISTINCT studentAssessment.id_assessment) WHERE studentAssessment.date_submitted BETWEEN 0 AND 28 AND score IS NOT NULL | Complete by day 28 | Numeric (0-N) | Yes | Assessments submitted with scores by day 28; does NOT require grade release |
-| 11 | `early_mean_score` | studentAssessment | MEAN(studentAssessment.score) WHERE studentAssessment.date_submitted BETWEEN 0 AND 28 AND score IS NOT NULL | **CONDITIONAL** (see note) | Numeric (0-100) or NULL | Yes | Mean score of submitted assessments by day 28; NULL if no submissions |
+| 10 | `n_early_submissions` | studentAssessment | COUNT(DISTINCT studentAssessment.id_assessment) WHERE 0 <= studentAssessment.date_submitted < 28 AND is_banked = 0 | Complete by day 28 | Numeric (0-N) | Yes | Non-banked assessments submitted by day 28; score not required; banked results are not new activity |
+| 11 | `early_mean_score` | studentAssessment | MEAN(studentAssessment.score) WHERE 0 <= studentAssessment.date_submitted < 28 AND is_banked = 0 AND score IS NOT NULL | **CONDITIONAL** (see note) | Numeric (0-100) or NULL | No (exploratory only) | Excluded from the primary ML baseline because OULAD has no score-release timestamp; NULL if no scored submission |
 | 12 | `studied_credits` | studentInfo | studentInfo.studied_credits | Complete at registration | Numeric (0-N) | Optional | Total credits enrolled in; proxy for concurrent workload; not used in baseline |
 
 **Observation Window Definition (Critical for reproducibility)**:
-- Days 0-28: First 4 weeks of course (28-day window)
+- Days 0–27: First 4 weeks of course (half-open 28-day window, `0 <= relative_day < 28`)
 - Day 0 = course start date (defined in courses table as `start_date`)
-- All features computed from day 0 to day 28 inclusive
+- All features computed from day 0 through day 27 inclusive; the prediction checkpoint is the start of day 28
+- Any older `BETWEEN 0 AND 28` or `<= 28` wording in this document is superseded by this half-open definition
 - Dates in OULAD are relative to course start (day 0 = first day)
 
-**Mandatory Features (required for baseline model)**:
-✓ Rows 1-10: total_clicks, active_days, n_sites, n_activity_types, trend, no_vle_activity, n_early_submissions, early_mean_score
-(Rows 5-8 are intermediate; trend is derived)
+**Mandatory Features (primary baseline)**:
+✓ total_clicks, active_days, n_sites, n_activity_types, trend, no_vle_activity, n_early_submissions
+(`clicks_w1`–`clicks_w4` are intermediate inputs to `trend`. `early_mean_score` is exploratory only and excluded from the primary baseline.)
 
 **Optional/Experimental Features**:
 - `studied_credits`: Available but not used in baseline (investigate in future)
@@ -303,13 +323,13 @@ at_risk = 0 if final_result in ["Pass", "Distinction"]
 | trend | Never NULL | Can be negative | Computed from weekly sums |
 | no_vle_activity | Never NULL | Computed binary | Derived flag |
 | n_early_submissions | Never NULL | 0 = no submissions | True zero |
-| early_mean_score | NULLABLE | Impute: Median of non-NULL training values + indicator flag | Student may not have submitted assessments by day 28 |
+| early_mean_score | NULLABLE | Impute: Median of non-NULL training values + indicator flag (exploratory only; not in primary baseline) | Student may not have submitted assessments by day 28 |
 | studied_credits | Rare NULL | Impute: Median of non-NULL training values | Missing data at registration |
 
 **Feature Availability at Day 28**:
-- ALL 10 features (1-4, 9-11) available by day 28
-- `early_mean_score` dependent on: (1) assessment due date < 28, (2) student submission, (3) score release (assume released by day 28 for this model)
-- Conservative variant: Exclude `early_mean_score`, use only VLE + submission count (retains ~8 features)
+- Primary baseline features (VLE aggregates + `n_early_submissions`) are available by day 28
+- `early_mean_score` is exploratory only: it depends on assessment due date, student submission, and score release; OULAD has no score-release timestamp, so exclude it from the primary baseline
+- Conservative variant remains the primary baseline: VLE + submission count, without early scores
 
 **Feature Scaling & Normalization**:
 - Apply within sklearn Pipeline, fit on training set only
@@ -324,23 +344,23 @@ For day-28 prediction on OULAD:
 **Step 1: Data Loading and Cleaning**
 1. Load studentInfo (get final_result)
 2. Load studentRegistration (get unregistration dates)
-3. **Filter**: Remove students with `date_unregistration < 28` (withdrew before prediction point)
-4. Result: 27,553 enrollments with known outcomes
+3. **Filter**: Remove students with `date_unregistration < 28` (withdrew before prediction point), and exclude missing registration dates, late registrations, withdrawn records with unknown withdrawal dates, and inconsistent withdrawal records from the primary cohort
+4. Result: Cohort B starts at 27,528 enrollments with known outcomes; final primary analytic cohort size is verified in the cohort phase
 
 **Step 2: Feature Computation**
-For each student-module-presentation enrollment, compute from day 0 to day 28:
+For each student-module-presentation enrollment, compute from day 0 to day 27:
 
 | Feature Name | Type | Computation |
 |---|---|---|
-| `total_clicks` | Numeric | SUM(studentVLE.sum_click) where date ≤ 28 |
-| `active_days` | Numeric | COUNT(DISTINCT studentVLE.date) where date ≤ 28 |
-| `n_sites` | Numeric | COUNT(DISTINCT studentVLE.id_site) where date ≤ 28 |
-| `n_activity_types` | Numeric | COUNT(DISTINCT vle.activity_type) where vle.date ≤ 28 |
+| `total_clicks` | Numeric | SUM(studentVLE.sum_click) where 0 <= date < 28 |
+| `active_days` | Numeric | COUNT(DISTINCT studentVLE.date) where 0 <= date < 28 |
+| `n_sites` | Numeric | COUNT(DISTINCT studentVLE.id_site) where 0 <= date < 28 |
+| `n_activity_types` | Numeric | COUNT(DISTINCT vle.activity_type) where 0 <= date < 28 |
 | `clicks_w1` through `clicks_w4` | Numeric | SUM(sum_click) per teaching week |
 | `trend` | Numeric | (clicks_w3 + clicks_w4) - (clicks_w1 + clicks_w2) |
 | `no_vle_activity` | Binary (0/1) | 1 if total_clicks = 0, else 0 |
-| `n_early_submissions` | Numeric | COUNT(DISTINCT id_assessment) where date_submitted ≤ 28 |
-| `early_mean_score` | Numeric | MEAN(score) for submissions with date_submitted ≤ 28; NULL if none |
+| `n_early_submissions` | Numeric | COUNT(DISTINCT id_assessment) where 0 <= date_submitted < 28 and is_banked = 0 |
+| `early_mean_score` | Numeric | MEAN(score) for non-banked submissions with 0 <= date_submitted < 28; NULL if none; exploratory only |
 | `studied_credits` | Numeric | studentInfo.studied_credits (optional; not used in model) |
 
 **Step 3: Preprocessing**
@@ -547,7 +567,7 @@ For each student-module-presentation enrollment, compute from day 0 to day 28:
 **5. VLE Interactions (supports all click-based features and activity_type diversity)**
 - **vle_materials**: material_id (PK), course_id (FK), activity_type (Page/Quiz/Forum/etc), week_from, week_to
 - **vle_interactions**: interaction_id (PK), enrollment_id (FK), material_id (FK), interaction_date_days, sum_clicks
-  - Note: One row per enrollment-material-day; sum_clicks > 0
+  - Note: One row per enrollment-material-day; sum_clicks > 0. Imported in Phase 1B.2b as 8,459,320 aggregated rows from 10.66 million raw `studentVle` rows.
 
 **6. Computed Features (materialized day-28 snapshot; supports recomputation)**
 - **computed_features**: feature_id (PK), enrollment_id (FK), computation_timestamp, model_version, 
@@ -596,7 +616,7 @@ OULAD Dataset (Real)        Feature Engineering        Model Training
                                                            ▼
 New Student Data    -->  Feature Engineering  -->  Prediction Inference
 (Current semester)        (Same pipeline)          --> Risk Classification
-(day 0-28)                                         --> Alert if High Risk
+(day 0-27)                                         --> Alert if High Risk
                                                    --> Store in DB
 ```
 
@@ -625,7 +645,7 @@ New Student Data    -->  Feature Engineering  -->  Prediction Inference
 | 5 | trend | Numeric | -10000 to +10000 | Medium | Direction: improving or declining |
 | 6 | no_vle_activity | Binary | 0 or 1 | **High** | Strong disengagement signal |
 | 7 | n_early_submissions | Numeric | 0-5+ | High | Does not require grades |
-| 8 | early_mean_score | Numeric | 0-100 | **Very High** | Single strongest predictor |
+| 8 | early_mean_score | Numeric | 0-100 | Exploratory | Not in primary baseline (no score-release timestamp) |
 | 9 | studied_credits | Numeric | 0-100+ | Low | Workload indicator (optional) |
 | 10 | (pre-course clicks) | Numeric | 0-1000+ | Low | Optional warm-up activity |
 
@@ -641,9 +661,9 @@ New Student Data    -->  Feature Engineering  -->  Prediction Inference
 
 **Step 1: Data Preparation**
 1. Load OULAD with day-28 computed features (from computed_features table)
-2. Apply day-28 exclusion filter: Remove enrollments with `unregistration_date_days < 28`
-3. Resulting analytic sample size: **TBD - must verify with actual OULAD CSV**
-4. At-risk (Fail + Withdrawn) base rate: **TBD - depends on exclusion**
+2. Apply the approved cohort exclusions: remove early withdrawals (`unregistration_date_days < 28`), then exclude missing registration dates, late registrations, withdrawn records with unknown withdrawal dates, and inconsistent withdrawal records from the primary analytic cohort
+3. Cohort B (early withdrawals removed plus confirmed registration before day 28) starts at **27,528 enrollments**; the final primary analytic-cohort size remains **TBD** pending the cohort-filtering phase
+4. At-risk (Fail + Withdrawn) base rate: Cohort B is **44.14%**; the final primary cohort rate is confirmed after the remaining exclusions
 
 **Step 2: Train/Test Split (Prevents Student Leakage)**
 ```
@@ -731,9 +751,9 @@ Save to disk:
   }
 ```
 
-#### Phase 2: Conservative Variant (Without Early Scores)
+#### Phase 2: Primary Baseline (Without Early Scores)
 
-**Rationale**: OULAD doesn't record score release date; deploy conservatively
+**Rationale**: OULAD doesn't record score release date. The approved Phase 1B.2 decision excludes `early_mean_score` from the primary ML baseline; this conservative model is the deployment baseline.
 
 Train second model using only:
 - VLE features: total_clicks, active_days, n_sites, n_activity_types, trend, no_vle_activity
@@ -790,8 +810,8 @@ y_test_pred = pipeline.predict_proba(X_test)[:, 1]  # Uses train statistics
    - Verification: `assert len(set(train_students) & set(test_students)) == 0`
 
 2. **Score Release Leakage**: Using scores that wouldn't be released by day 28
-   - **FIX**: Train with and without `early_mean_score`; use conservative model for deployment
-   - Conservative model retains VLE + submission count features
+   - **FIX**: Exclude `early_mean_score` from the primary baseline; an exploratory comparison may include it, but deployment uses the conservative model
+   - Primary baseline retains VLE + submission count features
 
 3. **Feature Statistics Leakage**: Computing normalization on full dataset
    - **FIX**: Fit StandardScaler ONLY on X_train inside Pipeline
@@ -894,7 +914,7 @@ Top Contributing Factors:
 
 - **When**: End of week 4 (day 28 of course)
 - **For whom**: All students with `is_in_analytic_sample = True` (enrolled, not withdrawn by day 28)
-- **Input**: Computed features from days 0-28
+- **Input**: Computed features from days 0-27
 - **Output**: 
   - predicted_probability (0-1)
   - risk_category (Low/Med/High)
@@ -983,7 +1003,7 @@ Alerts are generated based on **risk category transitions** compared to previous
 ### 10.3 Required Validation Steps Before Deployment
 
 **Step 1: Local Feature Extraction** (1 week)
-- Extract the 10 features from your institution's data for a past cohort with known outcomes
+- Extract the primary-baseline features from your institution's data for a past cohort with known outcomes
 - Verify feature distributions match OULAD (e.g., active_days median ~10, not ~3)
 - If distributions diverge significantly, model retraining is required
 
@@ -1161,8 +1181,8 @@ To retrain the model on your institution's data, provide:
 **Goals**: Build ML model and prediction system
 
 **Tasks**:
-- [ ] Load OULAD dataset (studentInfo, assessments, studentAssessment, studentVLE)
-- [ ] Implement day-28 feature engineering (all 10 features computed)
+- [x] Load OULAD dataset (studentInfo, assessments, studentAssessment, studentVLE) *(loaded in Phases 1B.2a/1B.2b)*
+- [ ] Implement day-28 feature engineering (candidate feature set computed; 7 primary-baseline features)
 - [ ] Data cleaning: remove students with early withdrawal, handle missing values
 - [ ] Split data: 80% training, 20% test (grouped by student to prevent leakage)
 - [ ] Train Logistic Regression model on training set
